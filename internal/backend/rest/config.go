@@ -12,8 +12,9 @@ import (
 
 // Config contains all configuration necessary to connect to a REST server.
 type Config struct {
-	URL         *url.URL
-	Connections uint `option:"connections" help:"set a limit for the number of concurrent connections (default: 5)"`
+	URL          *url.URL
+	Connections  uint `option:"connections" help:"set a limit for the number of concurrent connections (default: 5)"`
+	HTTPRangeMin int  `option:"http-range-min" help:"minimum HTTP range request size in bytes; small requests are rounded up to this size to reduce API calls (default: 0, disabled)"`
 }
 
 func init() {

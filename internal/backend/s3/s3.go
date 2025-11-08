@@ -321,12 +321,19 @@ func (be *Backend) Load(ctx context.Context, h backend.Handle, length int, offse
 }
 
 func (be *Backend) openReader(ctx context.Context, h backend.Handle, length int, offset int64) (io.ReadCloser, error) {
+	// Determine actual fetch size (may be larger than requested to reduce API calls)
+	fetchSize := length
+	if be.cfg.HTTPRangeMin > 0 && length > 0 && length < be.cfg.HTTPRangeMin {
+		// Round up small requests to minimum size to reduce API calls
+		fetchSize = be.cfg.HTTPRangeMin
+	}
+
 	objName := be.Filename(h)
 	opts := minio.GetObjectOptions{}
 
 	var err error
-	if length > 0 {
-		err = opts.SetRange(offset, offset+int64(length)-1)
+	if fetchSize > 0 {
+		err = opts.SetRange(offset, offset+int64(fetchSize)-1)
 	} else if offset > 0 {
 		err = opts.SetRange(offset, 0)
 	}
@@ -341,14 +348,29 @@ func (be *Backend) openReader(ctx context.Context, h backend.Handle, length int,
 		return nil, err
 	}
 
-	if feature.Flag.Enabled(feature.BackendErrorRedesign) && length > 0 {
-		if info.Size > 0 && info.Size != int64(length) {
+	if feature.Flag.Enabled(feature.BackendErrorRedesign) && fetchSize > 0 {
+		if info.Size > 0 && info.Size != int64(fetchSize) {
 			_ = rd.Close()
 			return nil, minio.ErrorResponse{Code: "InvalidRange", Message: "restic-file-too-short"}
 		}
 	}
 
+	// If we fetched more than requested, limit the reader to only return requested amount
+	if fetchSize > length && length > 0 {
+		return &limitedCloser{
+			Reader: io.LimitReader(rd, int64(length)),
+			Closer: rd,
+		}, nil
+	}
+
 	return rd, err
+}
+
+// limitedCloser wraps an io.Reader with a Closer, used when we fetch more data
+// than requested (for HTTPRangeMin optimization) but need to limit output.
+type limitedCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // Stat returns information about a blob.

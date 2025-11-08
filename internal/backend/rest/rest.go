@@ -24,9 +24,10 @@ var _ backend.Backend = &Backend{}
 
 // Backend uses the REST protocol to access data stored on a server.
 type Backend struct {
-	url         *url.URL
-	connections uint
-	client      http.Client
+	url          *url.URL
+	connections  uint
+	httpRangeMin int
+	client       http.Client
 	layout.Layout
 }
 
@@ -63,10 +64,11 @@ func Open(_ context.Context, cfg Config, rt http.RoundTripper, _ func(string, ..
 	}
 
 	be := &Backend{
-		url:         cfg.URL,
-		client:      http.Client{Transport: rt},
-		Layout:      layout.NewRESTLayout(url),
-		connections: cfg.Connections,
+		url:          cfg.URL,
+		client:       http.Client{Transport: rt},
+		Layout:       layout.NewRESTLayout(url),
+		connections:  cfg.Connections,
+		httpRangeMin: cfg.HTTPRangeMin,
 	}
 
 	return be, nil
@@ -222,14 +224,22 @@ func (b *Backend) Load(ctx context.Context, h backend.Handle, length int, offset
 }
 
 func (b *Backend) openReader(ctx context.Context, h backend.Handle, length int, offset int64) (io.ReadCloser, error) {
+	// Determine actual fetch size (may be larger than requested to reduce API calls)
+	fetchSize := length
+	if b.httpRangeMin > 0 && length > 0 && length < b.httpRangeMin {
+		// Round up small requests to minimum size to reduce API calls
+		fetchSize = b.httpRangeMin
+	}
+
+	// Perform HTTP range request
 	req, err := http.NewRequestWithContext(ctx, "GET", b.Filename(h), nil)
 	if err != nil {
 		return nil, errors.WithStack(err)
 	}
 
 	byteRange := fmt.Sprintf("bytes=%d-", offset)
-	if length > 0 {
-		byteRange = fmt.Sprintf("bytes=%d-%d", offset, offset+int64(length)-1)
+	if fetchSize > 0 {
+		byteRange = fmt.Sprintf("bytes=%d-%d", offset, offset+int64(fetchSize)-1)
 	}
 	req.Header.Set("Range", byteRange)
 	req.Header.Set("Accept", ContentTypeV2)
@@ -244,11 +254,27 @@ func (b *Backend) openReader(ctx context.Context, h backend.Handle, length int, 
 		return nil, &restError{h, resp.StatusCode, resp.Status}
 	}
 
-	if feature.Flag.Enabled(feature.BackendErrorRedesign) && length > 0 && resp.ContentLength != int64(length) {
+	if feature.Flag.Enabled(feature.BackendErrorRedesign) && fetchSize > 0 && resp.ContentLength != int64(fetchSize) {
+		_ = drainAndClose(resp)
 		return nil, &restError{h, http.StatusRequestedRangeNotSatisfiable, "partial out of bounds read"}
 	}
 
+	// If we fetched more than requested, limit the reader to only return requested amount
+	if fetchSize > length && length > 0 {
+		return &limitedCloser{
+			Reader: io.LimitReader(resp.Body, int64(length)),
+			Closer: resp.Body,
+		}, nil
+	}
+
 	return resp.Body, nil
+}
+
+// limitedCloser wraps an io.Reader with a Closer, used when we fetch more data
+// than requested (for httpRangeMin optimization) but need to limit output.
+type limitedCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // Stat returns information about a blob.

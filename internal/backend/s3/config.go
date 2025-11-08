@@ -33,6 +33,7 @@ type Config struct {
 	BucketLookup        string `option:"bucket-lookup" help:"bucket lookup style: 'auto', 'dns', or 'path'"`
 	ListObjectsV1       bool   `option:"list-objects-v1" help:"use deprecated V1 api for ListObjects calls"`
 	UnsafeAnonymousAuth bool   `option:"unsafe-anonymous-auth" help:"use anonymous authentication"`
+	HTTPRangeMin        int    `option:"http-range-min" help:"minimum HTTP range request size in bytes; small requests are rounded up to this size to reduce API calls (default: 0, disabled)"`
 
 	// For testing only
 	KeyID  string
